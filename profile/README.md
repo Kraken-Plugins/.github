@@ -17,7 +17,7 @@
 
 ## About
 
-Kraken Plugins is a suite of installable plugins fully compatible with RuneLite that extend your client's capabilities beyond RuneLite's restrictive plugin approval process. Built on top of RuneLite, Kraken enables new overlays for bosses, skilling, and PvP that help you tackle the content you're interested in.
+Kraken Plugins is a suite of installable plugins fully compatible with RuneLite that extend your client's capabilities. Built on top of RuneLite, Kraken enables new overlays for bosses, skilling, and PvP that help you tackle the content you're interested in. Kraken is not affiliated with RuneLite or Jagex in any way.
 
 ### What Can Kraken Plugins Do?
 
@@ -26,7 +26,7 @@ Kraken Plugins is a suite of installable plugins fully compatible with RuneLite 
 - ⚔️ **Automation Helpers**: Automatic prayer switching, gear swaps, spell casting, thrall summons, and more
 - 🎨 **Enhanced Overlays**: Visual aids designed to help with in-game tasks rather than fully automate them
 
-Kraken's plugins are mostly overlay-based, providing a middle ground between standard RuneLite plugins and full automation, which drastically reduces ban risk while still offering powerful assistance.
+Kraken's plugins are mostly overlay-based, providing a middle ground between standard RuneLite plugins and full automation.
 
 ---
 
