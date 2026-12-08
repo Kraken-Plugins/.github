@@ -1,0 +1,176 @@
+# Shared changelog for Kraken repositories. When a pull request merges, it groups the pull request's commits by their
+# conventional commit type (feat, fix, chore and friends, anything else), posts the entry to Discord and, when asked,
+# prepends it to CHANGELOG.md on the base branch and creates a GitHub release with it.
+#
+# A caller:
+#
+#   on:
+#     pull_request:
+#       types: [closed]
+#       branches: [master, main]
+#   jobs:
+#     changelog:
+#       if: github.event.pull_request.merged == true
+#       permissions:
+#         contents: write
+#         pull-requests: read
+#       uses: Kraken-Plugins/.github/.github/workflows/changelog.yml@main
+#       with:
+#         environment: prod
+#       secrets: inherit
+#
+# DISCORD_WEBHOOK_URL comes from the caller's environment named by `environment`.
+name: Changelog
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: The caller's environment that holds the DISCORD_WEBHOOK_URL secret.
+        type: string
+        required: true
+      title:
+        description: Discord message title, followed by the pull request number.
+        type: string
+        default: New Release
+      update-changelog:
+        description: Prepend the entry to CHANGELOG.md on the base branch.
+        type: boolean
+        default: false
+      create-release:
+        description: Create a GitHub release whose notes are the entry.
+        type: boolean
+        default: false
+
+jobs:
+  changelog:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: write
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      PR_TITLE: ${{ github.event.pull_request.title }}
+      PR_URL: ${{ github.event.pull_request.html_url }}
+      PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+      BASE_BRANCH: ${{ github.event.pull_request.base.ref }}
+    steps:
+      - name: Write the changelog entry
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/commits?per_page=100" --paginate \
+            --jq '.[] | "\(.sha[0:7])\t\(.commit.message | split("\n")[0])"' > "$RUNNER_TEMP/commits.tsv"
+
+          features="" fixes="" chores="" other=""
+          type_pattern='^([A-Za-z]+)(\([^)]*\))?!?:'
+          while IFS=$'\t' read -r sha subject; do
+            case "$subject" in "Merge "*) continue ;; esac
+            line="- $subject (\`$sha\`)"$'\n'
+            type=""
+            if [[ "$subject" =~ $type_pattern ]]; then
+              type="${BASH_REMATCH[1],,}"
+            fi
+            case "$type" in
+              feat|feature) features+="$line" ;;
+              fix|bug|bugfix|hotfix) fixes+="$line" ;;
+              chore|ci|docs|build|style|test|refactor|perf|revert) chores+="$line" ;;
+              *) other+="$line" ;;
+            esac
+          done < "$RUNNER_TEMP/commits.tsv"
+
+          {
+            echo "## Pull Request #$PR_NUMBER: $PR_TITLE"
+            echo
+            echo "**Author:** @$PR_AUTHOR  "
+            echo "**Merged:** $(date -u +"%Y-%m-%d %H:%M:%S UTC")  "
+            echo "**Link:** $PR_URL"
+            [ -n "$features" ] && printf '\n### ✨ Features\n%s' "$features"
+            [ -n "$fixes" ] && printf '\n### 🐛 Bug Fixes\n%s' "$fixes"
+            [ -n "$chores" ] && printf '\n### 🔧 Chores\n%s' "$chores"
+            [ -n "$other" ] && printf '\n### 📝 Other Changes\n%s' "$other"
+            printf '\n---\n'
+          } > "$RUNNER_TEMP/entry.md"
+          cat "$RUNNER_TEMP/entry.md"
+
+      - name: Checkout the base branch
+        if: inputs.update-changelog
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+
+      # Starts again from the branch's newest commit when another merge pushed first. A re-run finds its own entry
+      # already there and adds nothing.
+      - name: Update CHANGELOG.md
+        if: inputs.update-changelog
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3; do
+            git fetch -q origin "$BASE_BRANCH"
+            git reset -q --hard "origin/$BASE_BRANCH"
+            if grep -q "^## Pull Request #$PR_NUMBER: " CHANGELOG.md 2>/dev/null; then
+              echo "CHANGELOG.md already has PR #$PR_NUMBER."
+              exit 0
+            fi
+            { cat "$RUNNER_TEMP/entry.md"; echo; cat CHANGELOG.md 2>/dev/null || true; } > "$RUNNER_TEMP/CHANGELOG.new"
+            mv "$RUNNER_TEMP/CHANGELOG.new" CHANGELOG.md
+            git add CHANGELOG.md
+            git commit -q -m "docs: update changelog for PR #$PR_NUMBER"
+            if git push origin "HEAD:$BASE_BRANCH"; then
+              exit 0
+            fi
+            echo "Push attempt $attempt was rejected; retrying on the new $BASE_BRANCH."
+          done
+          exit 1
+
+      - name: Create GitHub release
+        if: inputs.create-release
+        run: |
+          tag="release-$GITHUB_RUN_NUMBER"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "$tag already exists."
+            exit 0
+          fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$BASE_BRANCH" \
+            --title "Release from PR #$PR_NUMBER" --notes-file "$RUNNER_TEMP/entry.md"
+
+      - name: Notify Discord
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          TITLE: ${{ inputs.title }}
+          UPDATE_CHANGELOG: ${{ inputs.update-changelog }}
+        run: |
+          # A pull request from a fork runs without the repository's secrets.
+          if [ -z "$DISCORD_WEBHOOK_URL" ]; then
+            echo "::warning::DISCORD_WEBHOOK_URL is not available to this run, so nothing was posted to Discord"
+            exit 0
+          fi
+
+          repo_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          if [ "$UPDATE_CHANGELOG" = "true" ]; then
+            history_name="📋 View Full Changelog"
+            history_url="$repo_url/blob/$BASE_BRANCH/CHANGELOG.md"
+          else
+            history_name="📋 View Releases"
+            history_url="$repo_url/releases"
+          fi
+
+          # Discord caps an embed description, so a long entry is cut short.
+          jq -n --rawfile entry "$RUNNER_TEMP/entry.md" \
+            --arg title "🚀 $TITLE: PR #$PR_NUMBER" --arg pr_title "$PR_TITLE" --arg pr_url "$PR_URL" \
+            --arg pr_number "$PR_NUMBER" --arg history_name "$history_name" --arg history_url "$history_url" '
+            ($entry | if length > 1800 then .[0:1800] + "\n\n... (truncated)" else . end) as $body
+            | {embeds: [{
+                title: $title,
+                description: ("**" + $pr_title + "**\n\n```markdown\n" + $body + "\n```"),
+                color: 65280,
+                fields: [
+                  {name: $history_name, value: "[View on GitHub](\($history_url))", inline: true},
+                  {name: "🔗 Pull Request", value: "[PR #\($pr_number)](\($pr_url))", inline: true}
+                ],
+                timestamp: (now | todate),
+                footer: {text: "Automated Changelog"}
+              }]}' > "$RUNNER_TEMP/discord.json"
+
+          curl -sSf -H "Content-Type: application/json" -d @"$RUNNER_TEMP/discord.json" "$DISCORD_WEBHOOK_URL"
